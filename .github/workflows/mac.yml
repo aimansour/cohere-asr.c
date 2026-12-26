@@ -1,0 +1,56 @@
+name: Build Metal and test Nano with pinned OpenBLAS on macOS
+on:
+  push:
+    branches: ["apple/*"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    env:
+      OPENBLAS_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Compile the Metal backend for arm64
+        run: |
+          mkdir -p "$RUNNER_TEMP/arm"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/arm"
+          make -C "$RUNNER_TEMP/arm" -j3 metal CC="clang -arch arm64" CFLAGS="-O3 -Wall -Wextra"
+          file "$RUNNER_TEMP/arm/cohere_asr_metal"
+      - name: Build OpenBLAS
+        run: |
+          uname -m
+          clang --version
+          curl -fsSL --retry 3 "https://files.pythonhosted.org/packages/e9/9d/232af9317cc3de51d2cd6a2d71f3062f30f2c01f36c9639fb5332dc27afa/scipy_openblas32-0.3.34.481.8-py3-none-macosx_10_13_x86_64.whl" -o "$RUNNER_TEMP/blas.zip"
+          echo "feb263d1f95a4c70342b844a6e5664425f1b9642ee332fceaceb8db0e8540899  $RUNNER_TEMP/blas.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/blas.zip" -d "$RUNNER_TEMP/openblas"
+          blas="$RUNNER_TEMP/openblas/scipy_openblas32"
+          # The SciPy build prefixes exported OpenBLAS symbols.
+          export BLAS_CFLAGS="-I$blas/include -Dcblas_sgemv=scipy_cblas_sgemv -Dcblas_sgemm=scipy_cblas_sgemm -Dopenblas_set_num_threads=scipy_openblas_set_num_threads"
+          export BLAS_LIBS="-L$blas/lib -lscipy_openblas -Wl,-rpath,$blas/lib"
+          echo "BLAS_CFLAGS=$BLAS_CFLAGS" >> "$GITHUB_ENV"
+          echo "BLAS_LIBS=$BLAS_LIBS" >> "$GITHUB_ENV"
+          make -j3 blas build/api-blas
+          shasum -a 256 timing.c tests/smoke.py
+      - name: Check the sample with OpenBLAS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          python3 download_model.py nano -d model --tests
+          gh api 'repos/aimansour/CrispASR/contents/samples/cohere-arabic-timing.wav?ref=66ec7c778246242918f64242f14bffa0024adc58' --jq .content | base64 -D > real.wav
+          echo "19fd124aed006c0c89a6d80d71eba2f93d2abaf0449641fc13a732a5dee9ee6b  real.wav" | shasum -a 256 -c -
+          ./cohere_asr -d model --timestamps --language ar -i real.wav > sample.json
+          python3 - <<'PY'
+          import json
+          words=json.load(open("sample.json"))["words"]
+          print(len(words),words[0])
+          assert len(words)==46 and abs(words[0][1]-12.93)<.02
+          PY
+      - name: Run the OpenBLAS test target
+        run: make test-blas MODEL_DIR=model
+
+
