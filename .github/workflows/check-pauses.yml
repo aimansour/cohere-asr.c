@@ -1,0 +1,42 @@
+name: Inspect word boundaries inside interrupted speech
+on:
+  push:
+    branches: ['ci/word-pauses-41d2e04']
+permissions:
+  contents: read
+jobs:
+  baseline:
+    strategy:
+      matrix:
+        size: [2b]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      OPENBLAS_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build the original OpenBLAS CLI
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install -qy libopenblas-dev
+          export ca="$RUNNER_TEMP"
+          mkdir -p "$ca/upstream"
+          cp timing.c "$ca/upstream"
+          python3 .github/scripts/capture.py
+          make -j4 blas
+      - name: Collect the alignment scores and placements
+        env:
+          SIZE: ${{ matrix.size }}
+        run: |
+          python3 download_model.py "$SIZE" -d model --tests
+          python3 .github/scripts/interruptions.py
+          ./cohere_asr -d model --batch --timestamps -t 4 < inputs.tsv > probe.jsonl
+          test "$(wc -l < probe.jsonl)" -eq 12
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pauses-${{ matrix.size }}
+          path: |
+            probe.jsonl
+            paths.bin
