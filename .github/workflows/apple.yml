@@ -1,0 +1,44 @@
+name: Verify Nano word timestamps with Apple Clang
+on:
+  push:
+    branches: ["apple/*"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build OpenBLAS and Metal
+        run: |
+          uname -m
+          clang --version
+          if ! brew list --versions openblas; then brew install openblas; fi
+          export PKG_CONFIG_PATH="$(brew --prefix openblas)/lib/pkgconfig"
+          pkg-config --modversion openblas
+          echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+          make -j3 blas metal build/api-blas
+          shasum -a 256 timing.c tests/smoke.py
+      - name: Check the sample on Apple silicon
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          python3 download_model.py nano -d model --tests
+          gh api 'repos/aimansour/CrispASR/contents/samples/cohere-arabic-timing.wav?ref=66ec7c778246242918f64242f14bffa0024adc58' --jq .content | base64 -D > real.wav
+          echo "19fd124aed006c0c89a6d80d71eba2f93d2abaf0449641fc13a732a5dee9ee6b  real.wav" | shasum -a 256 -c -
+          ./cohere_asr -d model --timestamps --language ar -i real.wav > sample.json
+          python3 - <<'PY'
+          import json
+          words=json.load(open("sample.json"))["words"]
+          print(len(words),words[0])
+          assert len(words)==46 and abs(words[0][1]-12.93)<.02
+          PY
+      - name: Run the OpenBLAS test target
+        run: make test-blas MODEL_DIR=model
+
