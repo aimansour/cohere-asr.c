@@ -1,0 +1,40 @@
+name: Reproduce Arabic word timing on the unmodified C engine
+on:
+  push:
+    branches: ['ci/arabic-timing-41d2e04']
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      OPENBLAS_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build the original OpenBLAS CLI
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install -qy libopenblas-dev
+          make -j4 blas
+      - name: Prepare the sample and controls
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api 'repos/aimansour/CrispASR/contents/samples/cohere-arabic-timing.wav?ref=66ec7c778246242918f64242f14bffa0024adc58' -H 'Accept: application/vnd.github.raw+json' > real.wav
+          python3 .github/scripts/samples.py
+      - name: Verify the pinned weights
+        run: python3 download_model.py 2b -d model
+      - name: Measure both styles
+        run: |
+          ./cohere_asr -d model --timestamps -t 4 --batch < cases.tsv | tee baseline.jsonl
+          test "$(wc -l < baseline.jsonl)" -eq 10
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: original-2b
+          path: baseline.jsonl
+          retention-days: 7
+
