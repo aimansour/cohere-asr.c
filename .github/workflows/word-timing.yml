@@ -1,0 +1,64 @@
+name: Check word timing against the Cohere checkpoints
+on:
+  push:
+    branches: ["verify/*"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [nano, 2b]
+        suite: [reference, controls]
+    env:
+      SIZE: ${{ matrix.size }}
+      OPENBLAS_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build the library, API test and CLI
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install -qy libopenblas-dev
+          make -j4 blas build/api-blas
+          mkdir result
+          sha256sum timing.c tests/smoke.py | tee result/source.txt
+      - name: Verify the model and official examples
+        run: python3 download_model.py "$SIZE" -d model --tests
+      - name: Compare transcripts and word timings in both modes
+        if: matrix.suite == 'reference'
+        run: |
+          set -o pipefail
+          python3 tests/regression.py ./cohere_asr model --timestamps --out result/regression.jsonl | tee result/regression.log
+      - name: Run the C API and CLI checks
+        if: matrix.suite == 'reference'
+        run: |
+          ./build/api-blas model model/tests/audio/it_it-1694__row_000233.wav
+          python3 tests/smoke.py ./cohere_asr model
+      - name: Prepare the Arabic recording and acoustic controls
+        if: matrix.suite == 'controls'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          gh api 'repos/aimansour/CrispASR/contents/samples/cohere-arabic-timing.wav?ref=66ec7c778246242918f64242f14bffa0024adc58' --jq .content | base64 -d > real.wav
+          python3 .github/scripts/compare_inputs.py
+          head -n 10 more.tsv > original.tsv
+      - name: Measure the original and modified audio
+        if: matrix.suite == 'controls'
+        run: |
+          ./cohere_asr -d model --batch --silent --timestamps -t 4 < more.tsv > result/controls.jsonl
+          test "$(wc -l < result/controls.jsonl)" -eq 37
+          ./cohere_asr -d model --batch --silent --json -t 4 < original.tsv > result/text.jsonl
+          test "$(wc -l < result/text.jsonl)" -eq 10
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ${{ matrix.suite }}-${{ matrix.size }}
+          path: result
+          retention-days: 10
+
