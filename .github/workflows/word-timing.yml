@@ -1,4 +1,4 @@
-name: Reproduce Arabic word timing on the unmodified C engine
+name: Inspect CTC paths for split words in the Arabic recordings
 on:
   push:
     branches: ['ci/arabic-timing-41d2e04']
@@ -14,10 +14,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Build the original OpenBLAS CLI
+      - name: Capture the original scores and label spans
         run: |
           sudo apt-get -qq update
           sudo apt-get install -qy libopenblas-dev
+          export ca="$RUNNER_TEMP"
+          mkdir -p "$ca/upstream"
+          cp timing.c "$ca/upstream"
+          python3 .github/scripts/capture.py
           make -j4 blas
       - name: Prepare the sample and controls
         env:
@@ -27,15 +31,18 @@ jobs:
           gh api 'repos/aimansour/CrispASR/contents/samples/cohere-arabic-timing.wav?ref=66ec7c778246242918f64242f14bffa0024adc58' --jq .content | base64 -d > real.wav
           python3 .github/scripts/samples.py
       - name: Verify the pinned weights
-        run: python3 download_model.py 2b -d model
-      - name: Measure both styles
+        run: python3 download_model.py 2b -d model --tests
+      - name: Record paths for the sample and control recordings
         run: |
-          ./cohere_asr -d model --timestamps -t 4 --batch < cases.tsv | tee baseline.jsonl
-          test "$(wc -l < baseline.jsonl)" -eq 10
+          python3 .github/scripts/additional.py
+          ./cohere_asr -d model --timestamps -t 4 --batch < extra.tsv | tee probe.jsonl
+          test "$(wc -l < probe.jsonl)" -eq 18
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: original-2b
-          path: baseline.jsonl
+          name: paths-2b
+          path: |
+            probe.jsonl
+            paths.bin
           retention-days: 7
 
